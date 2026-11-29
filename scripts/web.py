@@ -3,12 +3,12 @@ from pathlib import Path
 
 import streamlit as st
 
-from classifier import OnnxDeepfakeClassifier
-from face_extract import BlazeFaceExtractor, render_annotated_video, OnnxFaceExtractor
+from output import OnnxDeepfakeClassifier
+from video_process import render_annotated_video
+from face_extract.blaze_face import BlazeFaceExtractor
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS_DIR = ROOT / "models"
-
 
 @st.cache_resource
 def load_models():
