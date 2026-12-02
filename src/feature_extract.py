@@ -11,23 +11,23 @@ from models.dataset import create_transform, create_loader
 from wavelet_extract import BatchWaveletExtractor
 
 ROOT = Path(__file__).resolve().parents[1]
-PARQUET_DIR = ROOT / "dataset"
+PARQUET_DIR = ROOT / "dataset/metadata"
 C23_IMAGES_DIR = ROOT / "dataset/extract_face/c23"
 C40_IMAGES_DIR = ROOT / "dataset/extract_face/c40"
-CHECKPOINT_PATH = ROOT / "checkpoints/convnext_nano_c40_finetune_supcon.pt"
+CHECKPOINT_PATH = ROOT / "checkpoints/convnext_nano_supcon.pt"
 C23_FEATURES_DIR = ROOT / "feature/c23"
 C40_FEATURES_DIR = ROOT / "feature/c40"
 
-TRANSFORM = create_transform(MEAN, STD)
+TRANSFORM = create_transform(MEAN, STD, is_train=False)
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
 def load_parquet_data(parquet_path):
     return pd.read_parquet(parquet_path)
 
 def summary_loader(train, val, test, images_dir, transform):
-    train_loader = create_loader(train, images_dir, transform, is_train=False, drop_last=False)
-    val_loader = create_loader(val, images_dir, transform, is_train=False, drop_last=False)
-    test_loader = create_loader(test, images_dir, transform, is_train=False, drop_last=False)
+    train_loader = create_loader(train, images_dir, transform, batch_size=128, is_train=False, drop_last=False)   
+    val_loader = create_loader(val, images_dir, transform, batch_size=128, is_train=False, drop_last=False)
+    test_loader = create_loader(test, images_dir, transform, batch_size=128, is_train=False, drop_last=False)
 
     return train_loader, val_loader, test_loader
 
@@ -75,9 +75,9 @@ def save_features(save_dir, split_name, X_deep, X_wavelet, y):
     print(f"[✓] Đã lưu {save_path.name} | Deep: {X_deep.shape}, Wavelet: {X_wavelet.shape}, y: {y.shape} | Dung lượng: {save_path.stat().st_size / (1024*1024):.2f} MB")       
     
 def main():
-    train = load_parquet_data(PARQUET_DIR / "metadata/train_data.parquet")
-    val = load_parquet_data(PARQUET_DIR / "metadata/val_data.parquet")
-    test = load_parquet_data(PARQUET_DIR / "metadata/test_data.parquet")
+    train = load_parquet_data(PARQUET_DIR / "train_data.parquet")
+    val = load_parquet_data(PARQUET_DIR / "val_data.parquet")
+    test = load_parquet_data(PARQUET_DIR / "test_data.parquet")
     
     c23_loaders = summary_loader(train, val, test, C23_IMAGES_DIR, TRANSFORM)
     c40_loaders = summary_loader(train, val, test, C40_IMAGES_DIR, TRANSFORM)
