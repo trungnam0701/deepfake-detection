@@ -13,9 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PARQUET_DIR = ROOT / "dataset/metadata"
 C23_IMAGES_DIR = ROOT / "dataset/extract_face/c23"
 C40_IMAGES_DIR = ROOT / "dataset/extract_face/c40"
-CHECKPOINT_PATH = ROOT / "checkpoints/convnext_nano_supcon.pt"
-C23_FEATURES_DIR = ROOT / "feature/c23"
-C40_FEATURES_DIR = ROOT / "feature/c40"
+# Trích xuất đặc trưng 640-D từ backbone v3 (đã train với Batch 1:3 + Augmentation mới + Projection Head)
+CHECKPOINT_PATH = ROOT / "checkpoints/convnext_nano_supcon_v3.pt"
+C23_FEATURES_DIR = ROOT / "feature_v3/c23"
+C40_FEATURES_DIR = ROOT / "feature_v3/c40"
 
 TRANSFORM = create_transform(MEAN, STD, is_train=False)
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
