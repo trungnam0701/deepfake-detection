@@ -99,7 +99,7 @@ def read_frames_at_indices(video_path, target_indices):
 
 
 def letterbox_frame(frame, size=640):
-    """Resize giữ nguyên tỷ lệ và đệm viền xám về size x size cho đầu vào YOLO."""
+    """Resize giữ nguyên tỷ lệ và đệm viền xám về size x size cho đầu vào"""
     height, width = frame.shape[:2]
     scale = min(size / width, size / height)
     new_width = int(round(width * scale))
@@ -201,22 +201,163 @@ def filter_top_frontal_faces(
     return [pair[1] for pair in scored]
 
 
-def crop_face(frame, box, face_size=224, margin_ratio=0.3):
-    """Cắt khung vuông quanh khuôn mặt (mở rộng thêm margin_ratio), resize về 224x224 hệ RGB (C, H, W)."""
+def _compute_face_crop_bounds(img_w, img_h, box, margin_ratio=0.3):
+    """
+    Tính tọa độ vùng cắt vuông quanh khuôn mặt khớp phân phối khung cắt tập train FF++:
+    với detector khung chữ nhật dọc (YuNet/YOLO, box_h > 1.12 * box_w), lấy cạnh trung bình (w + h) / 2
+    và hạ nhẹ tâm xuống 4% để tránh lấy thừa vùng tường/cửa sổ sáng phía sau và phía trên trán.
+    """
     x1, y1, x2, y2 = box
+    box_w = max(1, x2 - x1)
+    box_h = max(1, y2 - y1)
     cx = (x1 + x2) // 2
-    cy = (y1 + y2) // 2
-    half = int((max(x2 - x1, y2 - y1) * (1.0 + margin_ratio)) / 2)
 
-    img_h, img_w = frame.shape[:2]
+    if box_h > 1.12 * box_w:
+        cy = int(round((y1 + y2) * 0.5 + 0.04 * box_h))
+        base_side = 0.5 * (box_w + box_h)
+    else:
+        cy = (y1 + y2) // 2
+        base_side = float(max(box_w, box_h))
+
+    half = int(round((base_side * (1.0 + margin_ratio)) * 0.5))
     nx1, ny1 = max(0, cx - half), max(0, cy - half)
     nx2, ny2 = min(img_w, cx + half), min(img_h, cy + half)
     if nx2 <= nx1 or ny2 <= ny1:
         return None
+    return nx1, ny1, nx2, ny2
 
+
+def crop_face(frame, box, face_size=224, margin_ratio=0.3):
+    """Cắt khung vuông quanh khuôn mặt (mở rộng thêm margin_ratio), resize về 224x224 hệ RGB (C, H, W)."""
+    img_h, img_w = frame.shape[:2]
+    bounds = _compute_face_crop_bounds(img_w, img_h, box, margin_ratio=margin_ratio)
+    if bounds is None:
+        return None
+
+    nx1, ny1, nx2, ny2 = bounds
     crop_bgr = cv2.resize(frame[ny1:ny2, nx1:nx2], (face_size, face_size), interpolation=cv2.INTER_LANCZOS4)
     crop_rgb = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB)
     return np.transpose(crop_rgb, (2, 0, 1))
+
+
+def evaluate_face_quality(frame, box, margin_ratio=0.3, eval_size=224):
+    """
+    Đo nhanh độ nét (Laplacian variance) và độ phơi sáng trên vùng trung tâm khuôn mặt
+    cùng tỷ lệ chói sáng toàn khung crop để lọc bỏ frame mờ hoặc cháy sáng trước khi phân loại.
+    """
+    img_h, img_w = frame.shape[:2]
+    bounds = _compute_face_crop_bounds(img_w, img_h, box, margin_ratio=margin_ratio)
+    if bounds is None:
+        return None
+
+    nx1, ny1, nx2, ny2 = bounds
+    gray_roi = cv2.cvtColor(frame[ny1:ny2, nx1:nx2], cv2.COLOR_BGR2GRAY)
+    gray = cv2.resize(gray_roi, (eval_size, eval_size), interpolation=cv2.INTER_AREA)
+
+    q1 = eval_size // 4
+    q3 = eval_size - q1
+    inner = gray[q1:q3, q1:q3]
+
+    sharpness = float(cv2.Laplacian(inner, cv2.CV_64F).var())
+    face_luma = float(inner.mean())
+    face_hi_ratio = float((inner >= 232).mean())
+    face_lo_ratio = float((inner <= 18).mean())
+    crop_hi_ratio = float((gray >= 238).mean())
+
+    return {
+        "sharpness": sharpness,
+        "face_luma": face_luma,
+        "face_hi_ratio": face_hi_ratio,
+        "face_lo_ratio": face_lo_ratio,
+        "crop_hi_ratio": crop_hi_ratio,
+    }
+
+
+def select_quality_track_frames(history, qualities, max_count=32):
+    """
+    Chọn tối đa max_count frame theo đúng thứ tự thời gian sau khi qua 2 tầng lọc:
+      1. Blur Gate: loại các frame mờ nhòe đầu/cuối hoặc rung lắc (thấp hơn ngưỡng tuyệt đối & tương đối của track),
+         nhưng tự hạ ngưỡng an toàn cho video nén nặng đồng đều (c40).
+      2. Exposure Gate: loại các frame cháy sáng vùng da/hậu cảnh hoặc tối gắt, đồng thời cắt đỉnh chói sáng
+         khi nhân vật đi ngang nguồn sáng mạnh để tránh nhảy vọt sai phân đặc trưng giữa các frame.
+    """
+    total = len(history)
+    if total == 0:
+        return []
+    if qualities is None or len(qualities) != total:
+        if total <= max_count:
+            return list(history)
+        positions = [int((i + 0.5) * total / max_count) for i in range(max_count)]
+        return [history[pos] for pos in positions]
+
+    min_keep = min(total, max(8, max_count // 2))
+    sharps = np.array([q["sharpness"] for q in qualities], dtype=np.float32)
+    lumas = np.array([q["face_luma"] for q in qualities], dtype=np.float32)
+    face_his = np.array([q["face_hi_ratio"] for q in qualities], dtype=np.float32)
+    face_los = np.array([q["face_lo_ratio"] for q in qualities], dtype=np.float32)
+    crop_his = np.array([q["crop_hi_ratio"] for q in qualities], dtype=np.float32)
+
+    # 1. Blur Gate: thích nghi theo phân vị 75% độ nét của chính nhân vật đó
+    ref_sharp = float(np.percentile(sharps, 75))
+    sharp_thresh = max(25.0, 0.32 * ref_sharp) if ref_sharp >= 35.0 else max(9.0, 0.45 * ref_sharp)
+    blur_mask = sharps >= sharp_thresh
+    if int(blur_mask.sum()) < min_keep:
+        keep_n = max(min_keep, min(total, max_count))
+        top_sharp_idx = np.argsort(sharps)[::-1][:keep_n]
+        blur_mask = np.zeros(total, dtype=bool)
+        blur_mask[top_sharp_idx] = True
+
+    # 2. Exposure Gate: lọc cháy sáng vùng mặt/nền và tối sập vùng mặt
+    exp_mask = (
+        (lumas >= 42.0)
+        & (lumas <= 178.0)
+        & (face_his <= 0.030)
+        & (face_los <= 0.35)
+        & ~((lumas > 148.0) & (crop_his > 0.16))
+    )
+    valid_mask = blur_mask & exp_mask
+
+    if int(valid_mask.sum()) >= min_keep:
+        valid_lumas = lumas[valid_mask]
+        luma_span = float(np.percentile(valid_lumas, 90) - np.percentile(valid_lumas, 10))
+        # Chỉ cắt đỉnh chói sáng khi video thực sự có dao động ngược sáng/đèn cửa sổ mạnh (> 148)
+        if float(valid_lumas.max()) > 148.0 and luma_span > 24.0:
+            base_luma = float(np.percentile(valid_lumas, 35))
+            anti_glare = valid_mask & (lumas <= min(148.0, base_luma + 20.0))
+            if int(anti_glare.sum()) >= min_keep:
+                valid_mask = anti_glare
+    else:
+        # Fallback khi toàn bộ video đều quá sáng hoặc quá tối: ưu tiên giữ các frame ít bão hòa nhất trong nhóm đủ nét
+        target_luma = float(np.clip(np.percentile(lumas[blur_mask], 35), 90.0, 142.0))
+        penalty = (
+            np.abs(lumas - target_luma)
+            + 450.0 * face_his
+            + 220.0 * crop_his
+            + 300.0 * face_los
+        )
+        penalty[~blur_mask] = 1e9
+        keep_n = min(int(blur_mask.sum()), max(min_keep, max_count))
+        best_idx = np.argsort(penalty)[:keep_n]
+        valid_mask = np.zeros(total, dtype=bool)
+        valid_mask[best_idx] = True
+
+    cand_indices = np.where(valid_mask)[0]  # Bảo toàn thứ tự thời gian tăng dần
+    if len(cand_indices) <= max_count:
+        return [history[int(i)] for i in cand_indices]
+
+    # 3. Chia thành max_count khoảng thời gian và chọn frame có chất lượng tổng hợp tốt nhất trong mỗi khoảng
+    median_luma = float(np.median(lumas[cand_indices]))
+    quality_scores = (
+        np.log1p(sharps)
+        - 0.025 * np.abs(lumas - median_luma)
+        - 8.0 * face_his
+        - 4.0 * crop_his
+    )
+    selected = []
+    for bin_indices in np.array_split(cand_indices, max_count):
+        best_pos = int(bin_indices[int(np.argmax(quality_scores[bin_indices]))])
+        selected.append(history[best_pos])
+    return selected
 
 
 def _build_dense_box_lookup(boxes, max_stride_gap=2):
@@ -244,7 +385,7 @@ def _build_dense_box_lookup(boxes, max_stride_gap=2):
 
 
 def render_annotated_video(video_path, track_boxes, track_probs, threshold, output_path, progress_callback=None):
-    """Vẽ trực tiếp bounding box đã làm mượt và xác suất REAL/FAKE của từng ID lên video kết quả."""
+    """Vẽ trực tiếp bounding box đã làm mượt và nhãn REAL/FAKE lên video kết quả."""
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         return None
@@ -259,12 +400,11 @@ def render_annotated_video(video_path, track_boxes, track_probs, threshold, outp
     writer = cv2.VideoWriter(str(raw_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
 
     prepared_tracks = []
-    for track_num, (boxes, prob) in enumerate(zip(track_boxes, track_probs), start=1):
+    for boxes, prob in zip(track_boxes, track_probs):
         box_map = _build_dense_box_lookup(boxes)
         is_fake = prob >= threshold
         color = (0, 0, 255) if is_fake else (0, 255, 0)
-        status = f"FAKE {prob:.1%}" if is_fake else f"REAL {1.0 - prob:.1%}"
-        text = f"ID {track_num}: {status}"
+        text = "FAKE" if is_fake else "REAL"
         prepared_tracks.append((box_map, color, text))
 
     frame_idx = 0
