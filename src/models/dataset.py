@@ -19,7 +19,7 @@ class RandomDownscale:
 
 
 class RandomJPEGCompression:
-    """Mô phỏng nén ảnh/video ngoài thực tế (mạng xã hội) ở mức chất lượng ngẫu nhiên [min_quality, max_quality]."""
+    """Mô phỏng nén ảnh/video ở mức chất lượng ngẫu nhiên [min_quality, max_quality]."""
 
     def __init__(self, min_quality=40, max_quality=95):
         self.min_quality = min_quality

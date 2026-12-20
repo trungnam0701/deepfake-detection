@@ -4,7 +4,7 @@ import numpy as np
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision
 
-from .yolov8n_face import BaseReIDFaceExtractor
+from .yunet_face import BaseReIDFaceExtractor
 
 
 class BlazeFaceExtractor(BaseReIDFaceExtractor):

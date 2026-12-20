@@ -8,7 +8,7 @@ import streamlit as st
 from log_utils import get_logger
 from output import OnnxDeepfakeClassifier
 from video_process import render_annotated_video
-from face_extract.yolov8n_face import YuNetFaceExtractor
+from face_extract.yunet_face import YuNetFaceExtractor
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS_DIR = ROOT / "models"
@@ -103,6 +103,7 @@ if uploaded_file is not None:
                         st.error(f"Kết quả: {label_name}")
                     else:
                         st.success(f"Kết quả: {label_name}")
+                    st.write(f"Xác suất giả mạo: {result['prob']:.2%}")
                     st.caption(
                         f"Ngưỡng phân loại: {classifier.threshold:.2f} | "
                         f"Số người phát hiện: {len(result['track_probs'])}"

@@ -1,12 +1,27 @@
-cat << 'EOF' >> .gitignore
-
-# Bỏ qua dữ liệu nặng & file tạm
-dataset/
-extract_face/
-json/
+# Dữ liệu nặng, trọng số & file tạm
+/dataset/
+/extract_face/
+/json/
+/checkpoints/
+/models/
+/feature/
+/feature_v3/
+/feature_v4/
 *.parquet
 *.zip
+
+# Virtual environments
 .venv/
+venv/
+
+# Python cache
 __pycache__/
+*.py[cod]
+*$py.class
+
+# Jupyter & training temp
 .ipynb_checkpoints/
-EOF
+notebook/catboost_info/
+
+# Logs
+logs/

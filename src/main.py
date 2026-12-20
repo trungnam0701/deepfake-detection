@@ -10,7 +10,6 @@ import torch
 import timm
 from loss import BCE, Focal_Loss, CBFocalLoss
 from models.dataset import create_loader, create_transform
-from models.training import train_model
 from plot import plot_training_analysis
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
