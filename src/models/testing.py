@@ -37,6 +37,9 @@ def find_balanced_threshold(y_true, y_probs, max_fpr=None):
     return float(thresholds[idx])
 
 
+find_best_threshold = find_balanced_threshold
+
+
 def calculate_metrics(y_true, y_probs, threshold=0.5):
     y_preds = (y_probs >= threshold).astype(int)
 
