@@ -6,45 +6,6 @@ import cv2
 import numpy as np
 
 
-def sample_video_frames(video_path, max_frames=32, return_indices=False):
-    """Lấy tối đa max_frames khung hình cách đều nhau từ video trực tiếp trên RAM."""
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        return ([], []) if return_indices else []
-
-    frames = []
-    indices = []
-    try:
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        if total_frames <= 0:
-            while len(frames) < max_frames:
-                ok, frame = cap.read()
-                if not ok:
-                    break
-                indices.append(len(frames))
-                frames.append(frame)
-            return (frames, indices) if return_indices else frames
-
-        target_count = min(max_frames, total_frames)
-        target_indices = {int((i + 0.5) * total_frames / target_count) for i in range(target_count)}
-
-        index = 0
-        while index < total_frames and len(frames) < len(target_indices):
-            if index in target_indices:
-                ok, frame = cap.read()
-                if not ok:
-                    break
-                frames.append(frame)
-                indices.append(index)
-            elif not cap.grab():
-                break
-            index += 1
-    finally:
-        cap.release()
-
-    return (frames, indices) if return_indices else frames
-
-
 def iter_video_frames(video_path, stride=1):
     """Đọc tuần tự từng khung hình theo bước nhảy stride để chạy tracking mượt mà không tốn RAM."""
     step = max(1, int(stride))
@@ -98,24 +59,6 @@ def read_frames_at_indices(video_path, target_indices):
     return decoded
 
 
-def letterbox_frame(frame, size=640):
-    """Resize giữ nguyên tỷ lệ và đệm viền xám về size x size cho đầu vào"""
-    height, width = frame.shape[:2]
-    scale = min(size / width, size / height)
-    new_width = int(round(width * scale))
-    new_height = int(round(height * scale))
-    pad_x = (size - new_width) // 2
-    pad_y = (size - new_height) // 2
-
-    resized = cv2.resize(frame, (new_width, new_height), interpolation=cv2.INTER_LANCZOS4)
-    canvas = np.full((size, size, 3), 114, dtype=np.uint8)
-    canvas[pad_y:pad_y + new_height, pad_x:pad_x + new_width] = resized
-
-    rgb = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
-    tensor = np.transpose(rgb, (2, 0, 1)).astype(np.float32) / 255.0
-    return tensor, scale, pad_x, pad_y
-
-
 def compute_face_symmetry(eye1_x, eye2_x, nose_x, box_width, min_eye_ratio=0.18):
     """
     Tính tỷ lệ đối xứng mắt - mũi (Yaw proxy): min(d_L, d_R) / max(d_L, d_R).
@@ -136,12 +79,6 @@ def compute_face_symmetry(eye1_x, eye2_x, nose_x, box_width, min_eye_ratio=0.18)
     left_dist = nose_x - left_eye
     right_dist = right_eye - nose_x
     return float(min(left_dist, right_dist) / max(left_dist, right_dist, 1e-6))
-
-
-def is_frontal_face(eye1_x, eye2_x, nose_x, box_width, min_eye_ratio=0.18, min_symmetry=0.45):
-    """Kiểm tra khuôn mặt chính diện qua Frontality Gate (mặc định min_symmetry >= 0.45)."""
-    symmetry = compute_face_symmetry(eye1_x, eye2_x, nose_x, box_width, min_eye_ratio=min_eye_ratio)
-    return symmetry >= min_symmetry
 
 
 def filter_top_frontal_faces(

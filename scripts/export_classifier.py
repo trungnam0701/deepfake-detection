@@ -7,67 +7,66 @@ import onnxruntime as ort
 import timm
 import torch
 
-from classifier.hybird_model import ConvNeXtMLPModel
+from classifier.hybird_model import ConvNeXtLogRegModel
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKPOINTS_DIR = ROOT / "checkpoints"
 MODELS_DIR = ROOT / "models"
 
-MLP_BUNDLE_PATH = CHECKPOINTS_DIR / "mlp_643d.pkl"
-CLASSIFIER_ONNX_PATH = MODELS_DIR / "convnext_mlp_643d.onnx"
-META_PATH = MODELS_DIR / "mlp_model_meta.json"
+LOGREG_BUNDLE_PATH = CHECKPOINTS_DIR / "logreg_640d.pkl"
+CLASSIFIER_ONNX_PATH = MODELS_DIR / "convnext_logreg_640d.onnx"
+META_PATH = MODELS_DIR / "logreg_model_meta.json"
 
 MAX_FRAMES = 32
 
 
-def load_mlp_bundle(bundle_path=MLP_BUNDLE_PATH):
-    """Đọc gói StandardScaler + MLPClassifier + ngưỡng phân loại đã huấn luyện từ statistic_ml.ipynb."""
+def load_logreg_bundle(bundle_path=LOGREG_BUNDLE_PATH):
+    """Đọc gói LogisticRegression 640-D + ngưỡng phân loại đã lưu từ statistic_ml.ipynb."""
     if not Path(bundle_path).exists():
-        raise FileNotFoundError(f"Không tìm thấy gói model MLP tại: {bundle_path}")
+        raise FileNotFoundError(f"Không tìm thấy gói model LogReg tại: {bundle_path}")
 
     with open(bundle_path, "rb") as file:
         return pickle.load(file)
 
 
-def verify_mlp_equivalence(model, scaler, mlp):
-    """Đối chiếu xác suất đầu ra giữa scikit-learn MLP và nhánh MLP trong PyTorch trước khi xuất ONNX."""
+def verify_logreg_equivalence(model, logreg):
+    """Đối chiếu xác suất đầu ra giữa scikit-learn LogisticRegression và head tuyến tính trong PyTorch."""
     rng = np.random.default_rng(42)
-    sample_feats = rng.standard_normal((32, int(scaler.mean_.shape[0]))).astype(np.float32)
+    in_dim = int(logreg.coef_.shape[-1])
+    sample_feats = rng.standard_normal((32, in_dim)).astype(np.float32)
 
-    sklearn_probs = mlp.predict_proba(scaler.transform(sample_feats))[:, 1].astype(np.float32)
+    sklearn_probs = logreg.predict_proba(sample_feats)[:, 1].astype(np.float32)
     with torch.no_grad():
-        torch_probs = model.forward_head_643d(torch.from_numpy(sample_feats)).numpy()
+        torch_probs = model.forward_head_640d(torch.from_numpy(sample_feats)).numpy()
 
     max_diff = float(np.max(np.abs(sklearn_probs - torch_probs)))
     if max_diff >= 1e-5:
-        raise RuntimeError(f"Sai số giữa sklearn MLP và PyTorch vượt ngưỡng cho phép: {max_diff:.2e}")
-    print(f"Verified sklearn vs PyTorch MLP head | max_abs_diff={max_diff:.2e}")
+        raise RuntimeError(f"Sai số giữa sklearn LogReg và PyTorch vượt ngưỡng cho phép: {max_diff:.2e}")
+    print(f"Verified sklearn vs PyTorch LogReg head | max_abs_diff={max_diff:.2e}")
 
 
 def export_classifier():
-    """Đóng gói ConvNeXt-Nano backbone + StandardScaler + MLP thành 1 file ONNX duy nhất cho giao diện web."""
+    """Đóng gói ConvNeXt-Nano v5 backbone + LogisticRegression 640-D (không scaler) thành 1 file ONNX duy nhất."""
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    bundle = load_mlp_bundle()
+    bundle = load_logreg_bundle()
 
-    scaler = bundle["scaler"]
-    mlp = bundle["mlp"]
+    logreg = bundle["logreg"]
     threshold = float(bundle["threshold"])
-    backbone_name = bundle.get("backbone_name", "convnext_nano_supcon_v4.pt")
+    backbone_name = bundle.get("backbone_name", "convnext_nano_supcon_v5.pt")
     backbone_path = CHECKPOINTS_DIR / backbone_name
+    feature_dim = int(bundle.get("feature_dim", logreg.coef_.shape[-1]))
 
     backbone = timm.create_model("convnext_nano", pretrained=False, num_classes=1)
     backbone_state = torch.load(backbone_path, map_location="cpu", weights_only=True)
     backbone.load_state_dict(backbone_state)
 
-    model = ConvNeXtMLPModel(
+    model = ConvNeXtLogRegModel(
         backbone=backbone,
-        scaler_mean=scaler.mean_,
-        scaler_scale=scaler.scale_,
-        mlp_coefs=mlp.coefs_,
-        mlp_intercepts=mlp.intercepts_,
+        logreg_coef=logreg.coef_,
+        logreg_intercept=logreg.intercept_,
     ).eval()
 
-    verify_mlp_equivalence(model, scaler, mlp)
+    verify_logreg_equivalence(model, logreg)
 
     # dynamo=False để đóng gói toàn bộ trọng số vào duy nhất 1 file .onnx (không sinh kèm .onnx.data)
     dummy_faces = torch.randint(0, 256, (12, 3, 224, 224), dtype=torch.uint8)
@@ -95,15 +94,16 @@ def export_classifier():
 
     meta = {
         "model_name": CLASSIFIER_ONNX_PATH.stem,
+        "classifier_type": "LogisticRegression",
         "backbone_name": backbone_name,
         "threshold": round(threshold, 6),
         "max_frames": MAX_FRAMES,
         "face_size": 224,
         "min_face_size": 40,
         "margin_ratio": 0.30,
-        "feature_dim": int(scaler.mean_.shape[0]),
-        "hidden_layer_sizes": list(mlp.hidden_layer_sizes),
-        "mlp_alpha": float(mlp.alpha),
+        "feature_dim": feature_dim,
+        "logreg_C": float(logreg.C),
+        "class_weight": str(logreg.class_weight),
     }
     META_PATH.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     print(f"Saved {META_PATH} (threshold={meta['threshold']})")

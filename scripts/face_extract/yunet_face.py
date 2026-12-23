@@ -2,7 +2,6 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import onnxruntime as ort
 
 from .reid_tracker import FaceReIDTracker, MobileFaceNetReID
 from video_process import (
@@ -10,7 +9,6 @@ from video_process import (
     evaluate_face_quality,
     filter_top_frontal_faces,
     iter_video_frames,
-    letterbox_frame,
     read_frames_at_indices,
     select_quality_track_frames,
 )
@@ -285,67 +283,3 @@ class YuNetFaceExtractor(BaseReIDFaceExtractor):
 
         return self._filter_candidates(candidates, img_w, img_h)
 
-
-class YOLOFaceExtractor(BaseReIDFaceExtractor):
-    """Bộ phát hiện khuôn mặt + 5 điểm mốc bằng YOLOv8n-Face ONNX tích hợp Re-ID Tracker mới."""
-
-    def __init__(
-        self,
-        yolo_onnx_path,
-        reid_onnx_path=None,
-        providers=None,
-        input_size=640,
-        **kwargs,
-    ):
-        super().__init__(reid_onnx_path=reid_onnx_path, providers=providers, **kwargs)
-        self.input_size = input_size
-
-        if providers is None:
-            available = ort.get_available_providers()
-            providers = (
-                ["CUDAExecutionProvider", "CPUExecutionProvider"]
-                if "CUDAExecutionProvider" in available
-                else ["CPUExecutionProvider"]
-            )
-
-        self.session = ort.InferenceSession(str(yolo_onnx_path), providers=providers)
-        self.input_name = self.session.get_inputs()[0].name
-
-    def detect_frame(self, frame):
-        img_h, img_w = frame.shape[:2]
-        tensor, scale, pad_x, pad_y = letterbox_frame(frame, self.input_size)
-        pred = self.session.run(None, {self.input_name: tensor[None, ...]})[0][0]
-
-        scores = pred[4]
-        keep = scores >= self.conf_thresh
-        if not np.any(keep):
-            return []
-
-        coords = pred[:4, keep].T
-        kps = pred[5:, keep].T
-        kept_scores = scores[keep]
-
-        x1 = np.clip((coords[:, 0] - coords[:, 2] * 0.5 - pad_x) / scale, 0, img_w)
-        y1 = np.clip((coords[:, 1] - coords[:, 3] * 0.5 - pad_y) / scale, 0, img_h)
-        x2 = np.clip((coords[:, 0] + coords[:, 2] * 0.5 - pad_x) / scale, 0, img_w)
-        y2 = np.clip((coords[:, 1] + coords[:, 3] * 0.5 - pad_y) / scale, 0, img_h)
-
-        xywh = np.stack([x1, y1, x2 - x1, y2 - y1], axis=1).tolist()
-        indices = cv2.dnn.NMSBoxes(xywh, kept_scores.tolist(), self.conf_thresh, self.iou_thresh)
-        if len(indices) == 0:
-            return []
-
-        candidates = []
-        for idx in np.asarray(indices).reshape(-1):
-            pts = kps[idx].reshape(5, 3)[:, :2].astype(np.float32)
-            pts[:, 0] = (pts[:, 0] - pad_x) / scale
-            pts[:, 1] = (pts[:, 1] - pad_y) / scale
-            candidates.append(
-                {
-                    "box": (int(x1[idx]), int(y1[idx]), int(x2[idx]), int(y2[idx])),
-                    "landmarks": pts,
-                    "score": float(kept_scores[idx]),
-                }
-            )
-
-        return self._filter_candidates(candidates, img_w, img_h)

@@ -1,7 +1,13 @@
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
 
 import streamlit as st
 
@@ -10,7 +16,6 @@ from output import OnnxDeepfakeClassifier
 from video_process import render_annotated_video
 from face_extract.yunet_face import YuNetFaceExtractor
 
-ROOT = Path(__file__).resolve().parents[1]
 MODELS_DIR = ROOT / "models"
 logger = get_logger("deepfake_web", ROOT / "logs/app.log")
 
@@ -20,15 +25,15 @@ def load_models():
     face_extractor = YuNetFaceExtractor(
         yunet_onnx_path=MODELS_DIR / "face_detection_yunet.onnx",
         reid_onnx_path=MODELS_DIR / "mobilefacenet.onnx",
-        margin_ratio=0.3,
+        margin_ratio=0.15,
         max_tracks=2,
     )
     classifier = OnnxDeepfakeClassifier(
-        MODELS_DIR / "convnext_mlp_643d.onnx",
-        meta_path=MODELS_DIR / "mlp_model_meta.json",
+        MODELS_DIR / "convnext_logreg_640d.onnx",
+        meta_path=MODELS_DIR / "logreg_model_meta.json",
     )
     logger.info(
-        "Loaded models | providers=%s | threshold=%.2f",
+        "Loaded models | providers=%s | threshold=%.4f",
         classifier.session.get_providers(),
         classifier.threshold,
     )
@@ -105,7 +110,7 @@ if uploaded_file is not None:
                         st.success(f"Kết quả: {label_name}")
                     st.write(f"Xác suất giả mạo: {result['prob']:.2%}")
                     st.caption(
-                        f"Ngưỡng phân loại: {classifier.threshold:.2f} | "
+                        f"Ngưỡng phân loại: {classifier.threshold:.4f} | "
                         f"Số người phát hiện: {len(result['track_probs'])}"
                     )
 
